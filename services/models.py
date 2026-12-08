@@ -373,14 +373,17 @@ class ShopProduct(models.Model):
     category = models.ForeignKey(ShopCategory, on_delete=models.CASCADE, related_name="products")
     name = models.CharField(max_length=200)
     slug = models.SlugField(unique=True)
+    brand = models.CharField(max_length=80, blank=True, help_text="e.g. Lenovo, TP-Link, Hikvision")
+    warranty = models.CharField(max_length=120, blank=True, default="TechStyle Warranty Included", help_text="Warranty info shown on product page")
     description = models.TextField()
     image = models.ImageField(upload_to='shop/products/')
     price = models.DecimalField(max_digits=10, decimal_places=2, help_text="Selling price in GHS")
     old_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True, help_text="Original price (shown as strike-through if set)")
     badge_text = models.CharField(max_length=50, blank=True, help_text="e.g. Hot Deal, New Arrival, Limited Stock")
     in_stock = models.BooleanField(default=True)
+    stock_quantity = models.PositiveIntegerField(default=10, help_text="Available stock count (0 = out of stock)")
     is_featured = models.BooleanField(default=False, help_text="Show in featured/highlighted section")
-    specs_list = models.TextField(blank=True, help_text="Key specs separated by newlines")
+    specs_list = models.TextField(blank=True, help_text="Key specs separated by newlines (supports 'Label: Value' format)")
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = models.Manager()
@@ -401,11 +404,56 @@ class ShopProduct(models.Model):
             return []
         return [s.strip() for s in str(self.specs_list).split('\n') if s.strip()]
 
+    def get_spec_rows(self):
+        """Parse specs into (label, value) pairs when formatted as 'Label: Value'."""
+        rows = []
+        for line in self.get_specs():
+            if ':' in line:
+                label, value = line.split(':', 1)
+                rows.append({'label': label.strip(), 'value': value.strip()})
+            else:
+                rows.append({'label': '', 'value': line})
+        return rows
+
+    def get_all_images(self):
+        """Return primary image followed by any additional gallery images."""
+        images = []
+        if self.image:
+            images.append({'url': self.image.url, 'caption': self.name})
+        for img in self.gallery_images.all():
+            images.append({'url': img.image.url, 'caption': img.caption or self.name})
+        return images
+
+    @property
+    def savings_amount(self):
+        if self.old_price and self.old_price > self.price:
+            return self.old_price - self.price
+        return 0
+
+    @property
+    def is_available(self):
+        return self.in_stock and self.stock_quantity > 0
+
     @property
     def discount_percent(self):
         if self.old_price and self.old_price > self.price:
             return int(((self.old_price - self.price) / self.old_price) * 100)
         return 0
+
+
+class ShopProductImage(models.Model):
+    product = models.ForeignKey(ShopProduct, on_delete=models.CASCADE, related_name="gallery_images")
+    image = models.ImageField(upload_to='shop/products/gallery/')
+    caption = models.CharField(max_length=150, blank=True)
+    order = models.PositiveIntegerField(default=0)
+
+    objects = models.Manager()
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return f"{self.product.name} — Image {self.order}"
 
 
 def generate_order_ref():
@@ -425,17 +473,28 @@ class ShopOrder(models.Model):
         ('cancelled', 'Cancelled'),
     ]
 
+    DELIVERY_CHOICES = [
+        ('pickup', 'Store Pickup (Free)'),
+        ('standard', 'Standard Delivery (GHS 30.00)'),
+        ('express', 'Express Same-Day Delivery (GHS 60.00)'),
+    ]
+
     order_ref = models.CharField(max_length=15, unique=True, default=generate_order_ref)
     customer_name = models.CharField(max_length=120)
     customer_phone = models.CharField(max_length=20)
     customer_email = models.EmailField()
-    delivery_address = models.TextField(help_text="Full delivery address")
+    delivery_method = models.CharField(max_length=20, choices=DELIVERY_CHOICES, default='standard')
+    delivery_address = models.TextField(blank=True, help_text="Full delivery address")
     notes = models.TextField(blank=True, help_text="Special instructions or notes")
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending_payment')
     status_notes = models.TextField(blank=True, help_text="Internal notes / updates shown to customer")
+    subtotal_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    delivery_fee = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     total_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-    paystack_reference = models.CharField(max_length=100, blank=True, help_text="Paystack transaction reference")
+    paystack_reference = models.CharField(max_length=100, blank=True, db_index=True, help_text="Paystack transaction reference")
+    payment_channel = models.CharField(max_length=50, blank=True, help_text="Paystack payment channel (e.g. card, mobile_money)")
     payment_verified = models.BooleanField(default=False)
+    paid_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

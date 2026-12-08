@@ -1,0 +1,333 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ product.name }} — {{ business_info.business_name }}{% endblock %}
+
+{% block extra_head %}
+<style>
+    .cart-sidebar { transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1); }
+    .cart-sidebar.open { transform: translateX(0); }
+    .cart-overlay { transition: opacity 0.3s ease; }
+    .qty-btn { transition: background 0.15s ease, transform 0.1s ease; }
+    .qty-btn:active { transform: scale(0.9); }
+    .checkout-step { display: none; }
+    .checkout-step.active { display: block; }
+    .delivery-option input:checked + div {
+        border-color: #C85A32;
+        background-color: rgba(200, 90, 50, 0.06);
+    }
+    .gallery-thumb.active {
+        border-color: #C85A32;
+        box-shadow: 0 0 0 2px rgba(200, 90, 50, 0.25);
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+
+<!-- Top Breadcrumb & Cart Bar -->
+<section class="py-4 border-b border-sand-300/60 bg-white/80 backdrop-blur-sm sticky top-20 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-3">
+        <nav class="flex items-center gap-2 text-xs text-stone-500 min-w-0">
+            <a href="{% url 'services:shop' %}" class="hover:text-terra-500 font-semibold transition-colors shrink-0">Shop</a>
+            <span>/</span>
+            <a href="{% url 'services:shop' %}?category={{ product.category.slug }}" class="hover:text-terra-500 font-semibold transition-colors shrink-0">{{ product.category.name }}</a>
+            <span>/</span>
+            <span class="text-forest-900 font-bold truncate">{{ product.name }}</span>
+        </nav>
+
+        <div class="flex items-center gap-2 shrink-0">
+            <button onclick="openOrderTrackModal()" class="btn btn-sm btn-outline border-sand-300 text-forest-900 hover:border-terra-500 hover:bg-terra-500 hover:text-white gap-1.5 text-xs">
+                <i data-lucide="package-search" class="w-3.5 h-3.5"></i>
+                <span class="hidden sm:inline">Track Order</span>
+            </button>
+            <button onclick="toggleCart()" id="cart-toggle-btn" class="flex items-center gap-2 px-4 py-2 rounded-xl bg-forest-900 text-white font-semibold text-xs sm:text-sm hover:bg-forest-800 transition-all hover:scale-[1.02] active:scale-95 shadow-soft-card">
+                <i data-lucide="shopping-cart" class="w-4 h-4"></i>
+                <span>Cart</span>
+                <span id="cart-count" class="w-5 h-5 rounded-full bg-terra-500 text-white text-[11px] font-bold flex items-center justify-center hidden">0</span>
+            </button>
+        </div>
+    </div>
+</section>
+
+<!-- Main Product Section -->
+<section class="py-8 sm:py-12">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10">
+
+            <!-- Left: Interactive Multi-Image Gallery -->
+            <div class="lg:col-span-6 space-y-4">
+                <div class="relative rounded-2xl overflow-hidden bg-white border border-sand-300/70 shadow-soft-card aspect-square flex items-center justify-center group">
+                    <img id="main-gallery-image" src="{{ product.image.url }}" alt="{{ product.name }}" class="w-full h-full object-contain p-3 transition-transform duration-300">
+
+                    <!-- Badges -->
+                    <div class="absolute top-4 left-4 flex flex-col gap-1.5">
+                        {% if product.badge_text %}
+                        <span class="px-3 py-1 rounded-full bg-terra-500 text-white text-xs font-bold shadow">{{ product.badge_text }}</span>
+                        {% endif %}
+                        {% if product.discount_percent %}
+                        <span class="px-3 py-1 rounded-full bg-red-500 text-white text-xs font-bold shadow">-{{ product.discount_percent }}% OFF</span>
+                        {% endif %}
+                    </div>
+
+                    {% if gallery_images|length > 1 %}
+                    <button type="button" onclick="stepGallery(-1)" class="absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white shadow flex items-center justify-center text-forest-900 transition-all">
+                        <i data-lucide="chevron-left" class="w-5 h-5"></i>
+                    </button>
+                    <button type="button" onclick="stepGallery(1)" class="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white shadow flex items-center justify-center text-forest-900 transition-all">
+                        <i data-lucide="chevron-right" class="w-5 h-5"></i>
+                    </button>
+                    <div id="gallery-counter" class="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-forest-900/75 text-white text-[11px] font-semibold">
+                        1 / {{ gallery_images|length }}
+                    </div>
+                    {% endif %}
+                </div>
+
+                {% if gallery_images|length > 1 %}
+                <div class="grid grid-cols-5 sm:grid-cols-6 gap-2.5">
+                    {% for img in gallery_images %}
+                    <button type="button" onclick="selectGalleryImage({{ forloop.counter0 }})"
+                            data-thumb-index="{{ forloop.counter0 }}"
+                            class="gallery-thumb {% if forloop.first %}active{% endif %} aspect-square rounded-xl overflow-hidden border-2 border-sand-300 bg-white hover:border-terra-400 transition-all">
+                        <img src="{{ img.url }}" alt="{{ img.caption }}" class="w-full h-full object-cover">
+                    </button>
+                    {% endfor %}
+                </div>
+                {% endif %}
+            </div>
+
+            <!-- Right: Product Info & Actions -->
+            <div class="lg:col-span-6 flex flex-col">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="px-2.5 py-0.5 rounded-full bg-terra-500/10 text-terra-600 text-xs font-bold uppercase tracking-wider">
+                        {{ product.category.name }}
+                    </span>
+                    {% if product.brand %}
+                    <span class="px-2.5 py-0.5 rounded-full bg-forest-900/10 text-forest-900 text-xs font-bold">
+                        {{ product.brand }}
+                    </span>
+                    {% endif %}
+                    {% if product.is_featured %}
+                    <span class="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">
+                        ★ Featured
+                    </span>
+                    {% endif %}
+                </div>
+
+                <h1 class="font-display font-extrabold text-2xl sm:text-3xl text-forest-900 mt-3 leading-tight">
+                    {{ product.name }}
+                </h1>
+
+                <!-- Price Block -->
+                <div class="mt-4 p-4 rounded-2xl bg-sand-100 border border-sand-300/80">
+                    <div class="flex flex-wrap items-baseline gap-3">
+                        <span class="font-display font-extrabold text-3xl text-forest-900">GHS {{ product.price }}</span>
+                        {% if product.old_price %}
+                        <span class="text-base text-stone-400 line-through">GHS {{ product.old_price }}</span>
+                        {% endif %}
+                        {% if product.savings_amount %}
+                        <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold">
+                            Save GHS {{ product.savings_amount|floatformat:2 }}
+                        </span>
+                        {% endif %}
+                    </div>
+
+                    <div class="mt-2 flex items-center gap-2 text-xs font-semibold">
+                        {% if product.is_available %}
+                            <span class="inline-flex items-center gap-1.5 text-emerald-700">
+                                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                                {% if product.stock_quantity <= 3 %}
+                                    In Stock — Only {{ product.stock_quantity }} left!
+                                {% else %}
+                                    In Stock ({{ product.stock_quantity }} units available)
+                                {% endif %}
+                            </span>
+                        {% else %}
+                            <span class="inline-flex items-center gap-1.5 text-red-600">
+                                <span class="w-2 h-2 rounded-full bg-red-500"></span>
+                                Currently Out of Stock
+                            </span>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <!-- Short Description -->
+                <p class="text-sm text-stone-600 mt-5 leading-relaxed whitespace-pre-line">{{ product.description }}</p>
+
+                <!-- Quantity + Add to Cart / Buy Now -->
+                {% if product.is_available %}
+                <div class="mt-6 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <div class="flex items-center justify-between sm:justify-start border border-sand-300 rounded-xl bg-white px-2 py-1">
+                        <button type="button" onclick="adjustDetailQty(-1)" class="w-9 h-9 rounded-lg hover:bg-sand-100 font-bold text-lg">−</button>
+                        <span id="detail-qty" class="w-10 text-center font-bold text-forest-900">1</span>
+                        <button type="button" onclick="adjustDetailQty(1)" class="w-9 h-9 rounded-lg hover:bg-sand-100 font-bold text-lg">+</button>
+                    </div>
+
+                    <button type="button" id="detail-add-btn"
+                            onclick="handleDetailAddToCart(this)"
+                            class="flex-1 btn bg-terra-500 hover:bg-terra-600 border-none text-white font-bold shadow-terra-glow gap-2">
+                        <i data-lucide="shopping-cart" class="w-4 h-4"></i>
+                        Add to Cart
+                    </button>
+
+                    <button type="button"
+                            onclick="handleBuyNow()"
+                            class="btn bg-forest-900 hover:bg-forest-800 border-none text-white font-bold gap-2">
+                        <i data-lucide="zap" class="w-4 h-4 text-terra-400"></i>
+                        Buy Now
+                    </button>
+                </div>
+                {% else %}
+                <div class="mt-6">
+                    <button disabled class="btn btn-disabled w-full">Out of Stock</button>
+                </div>
+                {% endif %}
+
+                <!-- Highlights / Trust Strip -->
+                <div class="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div class="p-3 rounded-xl bg-white border border-sand-300/70 flex items-center gap-2.5">
+                        <i data-lucide="shield-check" class="w-5 h-5 text-terra-500 shrink-0"></i>
+                        <div>
+                            <p class="text-[11px] font-bold text-forest-900">Warranty</p>
+                            <p class="text-[11px] text-stone-500">{{ product.warranty|default:"TechStyle Warranty" }}</p>
+                        </div>
+                    </div>
+                    <div class="p-3 rounded-xl bg-white border border-sand-300/70 flex items-center gap-2.5">
+                        <i data-lucide="truck" class="w-5 h-5 text-terra-500 shrink-0"></i>
+                        <div>
+                            <p class="text-[11px] font-bold text-forest-900">Fast Delivery</p>
+                            <p class="text-[11px] text-stone-500">Pickup or Same-Day</p>
+                        </div>
+                    </div>
+                    <div class="p-3 rounded-xl bg-white border border-sand-300/70 flex items-center gap-2.5">
+                        <i data-lucide="lock" class="w-5 h-5 text-terra-500 shrink-0"></i>
+                        <div>
+                            <p class="text-[11px] font-bold text-forest-900">Paystack</p>
+                            <p class="text-[11px] text-stone-500">Cards &amp; Mobile Money</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Specifications Table -->
+        {% if spec_rows %}
+        <div class="mt-12 glass-card rounded-2xl p-6 sm:p-8 border border-sand-300/80">
+            <h2 class="font-display font-bold text-xl text-forest-900 flex items-center gap-2 mb-4">
+                <i data-lucide="cpu" class="w-5 h-5 text-terra-500"></i>
+                Technical Specifications
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2">
+                {% for row in spec_rows %}
+                <div class="flex items-start justify-between gap-4 py-2.5 border-b border-sand-300/60 text-sm">
+                    {% if row.label %}
+                        <span class="font-semibold text-forest-900 shrink-0">{{ row.label }}</span>
+                        <span class="text-stone-600 text-right">{{ row.value }}</span>
+                    {% else %}
+                        <span class="text-stone-700 flex items-center gap-2">
+                            <span class="w-1.5 h-1.5 rounded-full bg-terra-500 shrink-0"></span>
+                            {{ row.value }}
+                        </span>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- Related Products -->
+        {% if related_products %}
+        <div class="mt-14">
+            <div class="flex items-center justify-between mb-6">
+                <h2 class="font-display font-bold text-2xl text-forest-900">Related Products</h2>
+                <a href="{% url 'services:shop' %}?category={{ product.category.slug }}" class="text-xs font-bold text-terra-500 hover:underline">
+                    View all in {{ product.category.name }} →
+                </a>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                {% for rel in related_products %}
+                <a href="{% url 'services:shop_product_detail' rel.slug %}" class="glass-card rounded-2xl overflow-hidden flex flex-col hover:-translate-y-1 transition-transform">
+                    <div class="aspect-square bg-sand-200/50 overflow-hidden">
+                        <img src="{{ rel.image.url }}" alt="{{ rel.name }}" class="w-full h-full object-cover">
+                    </div>
+                    <div class="p-4 flex-1 flex flex-col">
+                        <span class="text-[10px] font-bold text-terra-500 uppercase">{{ rel.category.name }}</span>
+                        <h3 class="font-display font-bold text-sm text-forest-900 mt-1 line-clamp-2">{{ rel.name }}</h3>
+                        <span class="font-display font-extrabold text-base text-forest-900 mt-auto pt-2">GHS {{ rel.price }}</span>
+                    </div>
+                </a>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+    </div>
+</section>
+
+{% include 'services/partials/shop_cart_checkout.html' %}
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    const GALLERY_IMAGES = [
+        {% for img in gallery_images %}
+        { url: "{{ img.url|escapejs }}", caption: "{{ img.caption|escapejs }}" }{% if not forloop.last %},{% endif %}
+        {% endfor %}
+    ];
+    let currentGalleryIndex = 0;
+    let detailQty = 1;
+    const DETAIL_MAX_STOCK = {{ product.stock_quantity|default:99 }};
+
+    function selectGalleryImage(idx) {
+        if (!GALLERY_IMAGES.length) return;
+        currentGalleryIndex = (idx + GALLERY_IMAGES.length) % GALLERY_IMAGES.length;
+        const mainImg = document.getElementById('main-gallery-image');
+        mainImg.src = GALLERY_IMAGES[currentGalleryIndex].url;
+        mainImg.alt = GALLERY_IMAGES[currentGalleryIndex].caption;
+
+        const counter = document.getElementById('gallery-counter');
+        if (counter) {
+            counter.textContent = `${currentGalleryIndex + 1} / ${GALLERY_IMAGES.length}`;
+        }
+
+        document.querySelectorAll('.gallery-thumb').forEach(btn => {
+            btn.classList.toggle('active', Number(btn.dataset.thumbIndex) === currentGalleryIndex);
+        });
+    }
+
+    function stepGallery(delta) {
+        selectGalleryImage(currentGalleryIndex + delta);
+    }
+
+    function adjustDetailQty(delta) {
+        detailQty = Math.max(1, Math.min(DETAIL_MAX_STOCK, detailQty + delta));
+        document.getElementById('detail-qty').textContent = String(detailQty);
+    }
+
+    function handleDetailAddToCart(btnEl) {
+        addToCart(
+            btnEl,
+            {{ product.id }},
+            '{{ product.name|escapejs }}',
+            '{{ product.price }}',
+            '{{ product.image.url|escapejs }}',
+            '{{ product.category.name|escapejs }}',
+            DETAIL_MAX_STOCK,
+            detailQty
+        );
+    }
+
+    function handleBuyNow() {
+        addToCart(
+            null,
+            {{ product.id }},
+            '{{ product.name|escapejs }}',
+            '{{ product.price }}',
+            '{{ product.image.url|escapejs }}',
+            '{{ product.category.name|escapejs }}',
+            DETAIL_MAX_STOCK,
+            detailQty
+        );
+        showCheckout();
+    }
+</script>
+{% endblock %}

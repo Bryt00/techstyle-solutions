@@ -1,45 +1,132 @@
 #!/bin/bash
-# update.sh - Use this for pushing code changes
-set -e
+# Zero-Downtime Soft Reload Script for TechStyle Solutions (teckstyle.com)
+# Syncs code updates and gracefully reloads Gunicorn & Nginx
+# without dropping active connections.
+
+set -euo pipefail
 
 PROJECT_NAME="techstyle"
-# Make sure this matches the path used in deploy.sh!
-PROJECT_DIR="/home/bryt/sites/$PROJECT_NAME"
-
-cd $PROJECT_DIR
-
-echo "========================================="
-echo "  Updating $PROJECT_NAME..."
-echo "========================================="
-
-# 1. Pull latest code
-echo "=> Pulling latest code..."
-git pull origin main
-
-# 2. Activate venv and install/update dependencies
-echo "=> Installing dependencies..."
-. venv/bin/activate
-pip install -r requirements.txt
-
-# 3. Load .env and run Django tasks
-echo "=> Running Django migrations & collecting static files..."
-python manage.py migrate
-python manage.py collectstatic --noinput
-
-# 4. Fix permissions for static/media
-echo "=> Setting file permissions..."
 USER="bryt"
-sudo chown -R $USER:www-data $PROJECT_DIR/staticfiles
-sudo chmod -R 755 $PROJECT_DIR/staticfiles
-sudo chown -R $USER:www-data $PROJECT_DIR/media
-sudo chmod -R 775 $PROJECT_DIR/media
+VPS_IP="62.84.187.51"
+SSH_PORT="22"
+PROJECT_DIR="/home/$USER/sites/$PROJECT_NAME"
+DOMAIN="teckstyle.com"
 
-# 5. Restart services
-echo "=> Restarting Gunicorn..."
-sudo systemctl restart gunicorn_${PROJECT_NAME}
-# Only restart Nginx if you changed the nginx config
-# sudo systemctl restart nginx
+# ==============================================================================
+# PHASE 1: Run from local machine -> sync changes & trigger remote soft reload
+# (Automatically skipped if "--remote" is passed or if already inside $PROJECT_DIR)
+# ==============================================================================
+LOCAL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "========================================="
-echo "  Update complete!"
-echo "========================================="
+if [ "${1:-}" != "--remote" ] && [ "$LOCAL_DIR" != "$PROJECT_DIR" ]; then
+    echo "========================================================="
+    echo "Soft-reloading $PROJECT_NAME on $USER@$VPS_IP (zero-downtime)"
+    echo "========================================================="
+
+    # Sync updated application files (keeps remote venv, db, media, and .env intact)
+    echo "=> Syncing updated project files to $USER@$VPS_IP:$PROJECT_DIR/..."
+    rsync -avz \
+        -e "ssh -p $SSH_PORT" \
+        --exclude 'venv/' \
+        --exclude '.venv/' \
+        --exclude '.git/' \
+        --exclude '.idea/' \
+        --exclude '.vscode/' \
+        --exclude '__pycache__/' \
+        --exclude '*.pyc' \
+        --exclude 'staticfiles/' \
+        --exclude 'media/' \
+        --exclude '.env' \
+        --exclude 'db.sqlite3' \
+        "$LOCAL_DIR/" "$USER@$VPS_IP:$PROJECT_DIR/"
+
+    # Run remote soft-reload steps
+    ssh -t -p "$SSH_PORT" "$USER@$VPS_IP" "bash '$PROJECT_DIR/update.sh' --remote"
+
+    echo "========================================================="
+    echo "✓ Soft reload complete! No downtime incurred."
+    echo "========================================================="
+    exit 0
+fi
+
+# ==============================================================================
+# PHASE 2: Remote VPS -> Migrate, collectstatic, restart Gunicorn, reload Nginx
+# ==============================================================================
+cd "$PROJECT_DIR"
+
+# 0. Work out which Gunicorn unit serves this site (gunicorn_techstyle or the legacy "gunicorn")
+GUNICORN_SERVICE="gunicorn_${PROJECT_NAME}"
+if [ "$(systemctl show -p LoadState --value "$GUNICORN_SERVICE" 2>/dev/null)" != "loaded" ]; then
+    GUNICORN_SERVICE="gunicorn"
+fi
+echo "=> Using Gunicorn service: $GUNICORN_SERVICE"
+
+# 1. Locate the virtualenv the live Gunicorn actually runs from, so we NEVER touch system Python
+#    (Ubuntu 23.04+/24.04 blocks system-wide pip installs: "externally-managed-environment").
+VENV_DIR=""
+GUNICORN_BIN=$(systemctl show -p ExecStart --value "$GUNICORN_SERVICE" 2>/dev/null \
+    | grep -oE 'path=[^ ;]+' | head -n1 | cut -d= -f2 || true)
+if [ -n "$GUNICORN_BIN" ] && [ -x "$(dirname "$GUNICORN_BIN")/python" ]; then
+    VENV_DIR="$(dirname "$(dirname "$GUNICORN_BIN")")"
+fi
+
+if [ -z "$VENV_DIR" ]; then
+    for candidate in "$PROJECT_DIR/venv" "$PROJECT_DIR/.venv" "$PROJECT_DIR/env" "/home/$USER/sites/venv"; do
+        if [ -x "$candidate/bin/python" ]; then
+            VENV_DIR="$candidate"
+            break
+        fi
+    done
+fi
+
+NEW_VENV=false
+if [ -z "$VENV_DIR" ]; then
+    VENV_DIR="$PROJECT_DIR/venv"
+    echo "=> No virtualenv found; creating one at $VENV_DIR ..."
+    if ! python3 -m venv "$VENV_DIR"; then
+        PYVER=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
+        echo "✗ Could not create a virtualenv. Install the venv module first, then re-run:"
+        echo "    sudo apt install -y python3-venv python${PYVER}-venv"
+        exit 1
+    fi
+    NEW_VENV=true
+fi
+
+PY="$VENV_DIR/bin/python"
+echo "=> Using virtualenv: $VENV_DIR ($("$PY" --version 2>&1))"
+
+# Make sure pip exists inside the venv (venvs created without python3-venv can lack it)
+if ! "$PY" -m pip --version >/dev/null 2>&1; then
+    echo "=> pip missing inside venv; bootstrapping with ensurepip..."
+    "$PY" -m ensurepip --upgrade
+fi
+
+# 2. Install any new dependencies, apply migrations & refresh static files (all via the venv's Python)
+echo "=> Updating dependencies, running migrations, and collecting static files..."
+"$PY" -m pip install --upgrade pip --quiet
+"$PY" -m pip install -r requirements.txt --quiet
+if [ "$NEW_VENV" = true ]; then
+    "$PY" -m pip install gunicorn --quiet
+fi
+"$PY" manage.py migrate --noinput
+"$PY" manage.py collectstatic --noinput
+
+# 3. Fix permissions for static/media
+echo "=> Setting file permissions..."
+sudo chown -R "$USER:www-data" "$PROJECT_DIR/staticfiles"
+sudo chmod -R 755 "$PROJECT_DIR/staticfiles"
+if [ -d "$PROJECT_DIR/media" ]; then
+    sudo chown -R "$USER:www-data" "$PROJECT_DIR/media"
+    sudo chmod -R 775 "$PROJECT_DIR/media"
+fi
+
+# 4. Reload/Restart Gunicorn workers
+echo "=> Reloading Gunicorn ($GUNICORN_SERVICE)..."
+sudo systemctl restart "$GUNICORN_SERVICE"
+echo "✓ Gunicorn service restarted."
+
+# 5. Graceful Nginx config reload (zero-downtime)
+if sudo nginx -t >/dev/null 2>&1; then
+    sudo systemctl reload nginx
+    echo "✓ Nginx gracefully reloaded."
+fi

@@ -1,0 +1,736 @@
+<!-- Cart Sidebar Overlay -->
+<div id="cart-overlay" class="fixed inset-0 bg-forest-900/60 z-50 hidden cart-overlay opacity-0" onclick="toggleCart()"></div>
+
+<!-- Cart Sidebar -->
+<div id="cart-sidebar" class="fixed top-0 right-0 h-full w-full sm:w-[420px] bg-white z-50 shadow-2xl cart-sidebar translate-x-full flex flex-col">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-sand-300">
+        <h2 class="font-display font-bold text-lg text-forest-900 flex items-center gap-2">
+            <i data-lucide="shopping-cart" class="w-5 h-5 text-terra-500"></i>
+            Your Cart
+        </h2>
+        <button onclick="toggleCart()" class="p-1.5 rounded-lg hover:bg-sand-200 transition-colors">
+            <i data-lucide="x" class="w-5 h-5 text-forest-900"></i>
+        </button>
+    </div>
+
+    <div id="cart-items-container" class="flex-1 overflow-y-auto px-5 py-4 space-y-3"></div>
+
+    <div id="cart-empty" class="flex-1 flex flex-col items-center justify-center px-5 hidden">
+        <div class="w-14 h-14 rounded-2xl bg-sand-200 flex items-center justify-center mb-3">
+            <i data-lucide="shopping-bag" class="w-7 h-7 text-stone-400"></i>
+        </div>
+        <p class="font-display font-bold text-forest-900">Your cart is empty</p>
+        <p class="text-xs text-stone-500 mt-1">Browse our products and add items to your cart</p>
+    </div>
+
+    <div id="cart-footer" class="border-t border-sand-300 px-5 py-4 space-y-3 bg-sand-100">
+        <div class="flex justify-between items-center">
+            <span class="text-sm font-semibold text-forest-900">Subtotal</span>
+            <span id="cart-total" class="font-display font-extrabold text-xl text-forest-900">GHS 0.00</span>
+        </div>
+        <button onclick="showCheckout()" id="checkout-btn" class="w-full btn bg-terra-500 hover:bg-terra-600 border-none text-white font-bold shadow-terra-glow transition-all hover:scale-[1.01] active:scale-95 gap-2">
+            <i data-lucide="credit-card" class="w-4 h-4"></i>
+            Proceed to Checkout
+        </button>
+        <button onclick="clearCart()" class="w-full btn btn-ghost btn-sm text-stone-500 hover:text-red-500 gap-1.5">
+            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            Clear Cart
+        </button>
+    </div>
+</div>
+
+<!-- Checkout Modal -->
+<div id="checkout-modal" class="modal">
+    <div class="modal-box bg-white max-w-lg border border-sand-300 max-h-[92vh] overflow-y-auto">
+        <button onclick="closeCheckoutModal()" class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
+
+        <!-- Step 1: Customer & Delivery Details -->
+        <div id="checkout-step-1" class="checkout-step active">
+            <h3 class="font-display font-bold text-xl text-forest-900 flex items-center gap-2">
+                <i data-lucide="shield-check" class="w-6 h-6 text-terra-500"></i>
+                Secure Checkout
+            </h3>
+            <p class="text-xs text-stone-600 mt-1 mb-4">Complete your delivery details and pay securely via Paystack.</p>
+
+            <div id="checkout-error" class="hidden mb-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2">
+                <i data-lucide="alert-circle" class="w-4 h-4 shrink-0 mt-0.5"></i>
+                <div class="flex-1">
+                    <p id="checkout-error-text"></p>
+                    <button id="retry-verify-btn" type="button" onclick="retryLastVerification()" class="hidden mt-2 btn btn-xs bg-red-600 hover:bg-red-700 border-none text-white">
+                        Retry Payment Verification
+                    </button>
+                </div>
+            </div>
+
+            <form id="checkout-form" class="space-y-3" onsubmit="return false;">
+                {% csrf_token %}
+                <div class="form-control">
+                    <label class="label py-1 text-xs font-semibold text-forest-900">Full Name *</label>
+                    <input type="text" id="checkout-name" required placeholder="e.g. Kwame Asante" class="input input-bordered input-sm w-full border-stone-300 focus:border-terra-500" />
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="form-control">
+                        <label class="label py-1 text-xs font-semibold text-forest-900">Phone Number *</label>
+                        <input type="tel" id="checkout-phone" required placeholder="e.g. 024 123 4567" class="input input-bordered input-sm w-full border-stone-300 focus:border-terra-500" />
+                    </div>
+                    <div class="form-control">
+                        <label class="label py-1 text-xs font-semibold text-forest-900">Email Address *</label>
+                        <input type="email" id="checkout-email" required placeholder="kwame@example.com" class="input input-bordered input-sm w-full border-stone-300 focus:border-terra-500" />
+                    </div>
+                </div>
+
+                <!-- Delivery Method -->
+                <div class="form-control">
+                    <label class="label py-1 text-xs font-semibold text-forest-900">Delivery Method *</label>
+                    <div class="grid grid-cols-1 gap-2">
+                        {% for opt in delivery_options %}
+                        <label class="delivery-option cursor-pointer block">
+                            <input type="radio" name="delivery_method" value="{{ opt.key }}" data-fee="{{ opt.fee }}"
+                                   {% if opt.key == 'standard' %}checked{% endif %}
+                                   onchange="onDeliveryMethodChange()" class="hidden" />
+                            <div class="flex items-center justify-between p-2.5 rounded-xl border border-sand-300 transition-all">
+                                <div>
+                                    <p class="text-xs font-bold text-forest-900">{{ opt.label }}</p>
+                                    <p class="text-[11px] text-stone-500">{{ opt.eta }}</p>
+                                </div>
+                                <span class="text-xs font-extrabold text-terra-500">
+                                    {% if opt.fee == 0 %}FREE{% else %}GHS {{ opt.fee|floatformat:2 }}{% endif %}
+                                </span>
+                            </div>
+                        </label>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <div id="address-field-wrap" class="form-control">
+                    <label class="label py-1 text-xs font-semibold text-forest-900">Delivery Address <span id="address-required-star">*</span></label>
+                    <textarea id="checkout-address" required rows="2" placeholder="Street, landmark, city / region..." class="textarea textarea-bordered textarea-sm w-full border-stone-300 focus:border-terra-500"></textarea>
+                </div>
+
+                <div class="form-control">
+                    <label class="label py-1 text-xs font-semibold text-forest-900">Order Notes (Optional)</label>
+                    <input type="text" id="checkout-notes" placeholder="Any special instructions..." class="input input-bordered input-sm w-full border-stone-300 focus:border-terra-500" />
+                </div>
+
+                <!-- Order Summary -->
+                <div class="rounded-xl bg-sand-100 border border-sand-300 p-3.5 mt-3">
+                    <h4 class="text-xs font-bold text-forest-900 mb-2">Order Summary</h4>
+                    <div id="checkout-summary" class="space-y-1.5 text-xs text-stone-600"></div>
+                    <div class="mt-3 pt-2 border-t border-sand-300 space-y-1 text-xs">
+                        <div class="flex justify-between text-stone-600">
+                            <span>Subtotal</span>
+                            <span id="checkout-subtotal" class="font-semibold">GHS 0.00</span>
+                        </div>
+                        <div class="flex justify-between text-stone-600">
+                            <span>Delivery Fee</span>
+                            <span id="checkout-delivery-fee" class="font-semibold">GHS 0.00</span>
+                        </div>
+                        <div class="flex justify-between items-center pt-1.5 border-t border-sand-300/70">
+                            <span class="font-bold text-forest-900 text-sm">Total</span>
+                            <span id="checkout-total" class="font-display font-extrabold text-lg text-terra-500">GHS 0.00</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="pt-2">
+                    <button type="button" onclick="processCheckout()" id="pay-btn" class="btn bg-terra-500 hover:bg-terra-600 border-none text-white w-full shadow-terra-glow font-bold gap-2">
+                        <i data-lucide="lock" class="w-4 h-4"></i>
+                        Pay with Paystack
+                    </button>
+                    <p class="text-[11px] text-center text-stone-400 mt-2 flex items-center justify-center gap-1">
+                        <i data-lucide="shield" class="w-3 h-3"></i>
+                        Secured by Paystack · Visa, Mastercard &amp; Mobile Money
+                    </p>
+                </div>
+            </form>
+        </div>
+
+        <!-- Step 2: Success & Receipt -->
+        <div id="checkout-step-2" class="checkout-step">
+            <div class="text-center py-4">
+                <div class="w-16 h-16 mx-auto rounded-full bg-emerald-100 flex items-center justify-center mb-3">
+                    <i data-lucide="check-circle" class="w-8 h-8 text-emerald-600"></i>
+                </div>
+                <h3 class="font-display font-bold text-xl text-forest-900">Payment Confirmed!</h3>
+                <p class="text-xs text-stone-600 mt-1">Thank you for shopping with {{ business_info.business_name }}.</p>
+
+                <div class="mt-4 p-4 bg-sand-100 rounded-xl border border-sand-300 text-left space-y-3">
+                    <div class="flex items-center justify-between border-b border-sand-300 pb-2">
+                        <div>
+                            <p class="text-[11px] text-stone-500">Order Reference</p>
+                            <p id="success-order-ref" class="font-display font-extrabold text-xl text-terra-500">TS-XXXXXX</p>
+                        </div>
+                        <span id="success-payment-channel" class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold uppercase">PAID</span>
+                    </div>
+
+                    <div id="receipt-items" class="space-y-1 text-xs text-stone-700"></div>
+
+                    <div class="border-t border-sand-300 pt-2 space-y-1 text-xs">
+                        <div class="flex justify-between text-stone-600">
+                            <span>Subtotal</span>
+                            <span id="receipt-subtotal">GHS 0.00</span>
+                        </div>
+                        <div class="flex justify-between text-stone-600">
+                            <span id="receipt-delivery-label">Delivery</span>
+                            <span id="receipt-delivery-fee">GHS 0.00</span>
+                        </div>
+                        <div class="flex justify-between font-bold text-forest-900 text-sm pt-1">
+                            <span>Total Paid</span>
+                            <span id="receipt-total" class="text-terra-500">GHS 0.00</span>
+                        </div>
+                    </div>
+                </div>
+
+                <p class="text-xs text-stone-500 mt-3">Our team will contact you shortly via phone/WhatsApp to confirm dispatch.</p>
+
+                <div class="flex flex-wrap gap-2 justify-center mt-4">
+                    <button onclick="window.print()" class="btn btn-sm btn-outline border-sand-300 text-forest-900 gap-1.5">
+                        <i data-lucide="printer" class="w-3.5 h-3.5"></i>
+                        Print Receipt
+                    </button>
+                    <button onclick="openTrackFromReceipt()" class="btn btn-sm btn-outline border-terra-500 text-terra-500 hover:bg-terra-500 hover:text-white gap-1.5">
+                        <i data-lucide="package-search" class="w-3.5 h-3.5"></i>
+                        Track Order
+                    </button>
+                    <button onclick="closeCheckoutModal(); location.reload();" class="btn btn-sm bg-terra-500 hover:bg-terra-600 border-none text-white shadow-terra-glow">
+                        Continue Shopping
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="modal-backdrop bg-forest-900/60" onclick="closeCheckoutModal()"></div>
+</div>
+
+<!-- Order Tracking Modal -->
+<div id="order-track-modal" class="modal">
+    <div class="modal-box bg-white max-w-md border border-sand-300">
+        <button onclick="closeOrderTrackModal()" class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">✕</button>
+        <h3 class="font-display font-bold text-lg text-forest-900 flex items-center gap-2">
+            <i data-lucide="package-search" class="w-5 h-5 text-terra-500"></i>
+            Track Your Order
+        </h3>
+        <p class="text-xs text-stone-500 mt-1">Enter your order reference (e.g. TS-A1B2C3) to check live status.</p>
+
+        <form onsubmit="submitOrderTrack(event)" class="flex gap-2 mt-4">
+            <input type="text" id="track-order-input" required placeholder="TS-XXXXXX"
+                   class="input input-bordered input-sm flex-1 uppercase border-stone-300 focus:border-terra-500" />
+            <button type="submit" id="track-order-btn" class="btn btn-sm bg-terra-500 hover:bg-terra-600 border-none text-white">
+                Track
+            </button>
+        </form>
+
+        <div id="track-order-result" class="mt-4 hidden"></div>
+    </div>
+    <div class="modal-backdrop bg-forest-900/60" onclick="closeOrderTrackModal()"></div>
+</div>
+
+<!-- Paystack Inline JS -->
+<script src="https://js.paystack.co/v1/inline.js"></script>
+
+<script>
+    const CART_KEY = 'techstyle_cart';
+    const PAYSTACK_KEY = '{{ paystack_public_key|escapejs }}';
+
+    let lastPendingVerify = null;
+    let lastCompletedOrderRef = '';
+
+    function getCart() {
+        try {
+            const raw = JSON.parse(localStorage.getItem(CART_KEY)) || [];
+            return raw.map(item => ({
+                ...item,
+                product_id: Number(item.product_id),
+                price: parseFloat(item.price),
+                quantity: Math.max(1, parseInt(item.quantity, 10) || 1),
+                stock_quantity: item.stock_quantity ? Number(item.stock_quantity) : 99
+            }));
+        } catch {
+            return [];
+        }
+    }
+
+    function saveCart(cart) {
+        localStorage.setItem(CART_KEY, JSON.stringify(cart));
+        updateCartUI();
+    }
+
+    function addToCart(btnEl, productId, name, price, imageUrl, categoryName, stockQuantity = 99, qtyToAdd = 1) {
+        const id = Number(productId);
+        const maxStock = Number(stockQuantity) || 99;
+        const cart = getCart();
+        const existing = cart.find(item => item.product_id === id);
+
+        if (existing) {
+            existing.stock_quantity = maxStock;
+            existing.quantity = Math.min(maxStock, existing.quantity + qtyToAdd);
+        } else {
+            cart.push({
+                product_id: id,
+                name: name,
+                price: parseFloat(price),
+                image: imageUrl,
+                category: categoryName,
+                quantity: Math.min(maxStock, qtyToAdd),
+                stock_quantity: maxStock
+            });
+        }
+        saveCart(cart);
+
+        if (btnEl) {
+            const originalHTML = btnEl.innerHTML;
+            btnEl.innerHTML = '<i data-lucide="check" class="w-3.5 h-3.5"></i> Added!';
+            btnEl.classList.add('bg-emerald-500');
+            btnEl.classList.remove('bg-terra-500');
+            lucide.createIcons();
+            setTimeout(() => {
+                btnEl.innerHTML = originalHTML;
+                btnEl.classList.remove('bg-emerald-500');
+                btnEl.classList.add('bg-terra-500');
+                lucide.createIcons();
+            }, 900);
+        }
+    }
+
+    function removeFromCart(productId) {
+        const id = Number(productId);
+        const cart = getCart().filter(item => item.product_id !== id);
+        saveCart(cart);
+    }
+
+    function updateQuantity(productId, delta) {
+        const id = Number(productId);
+        const cart = getCart();
+        const item = cart.find(i => i.product_id === id);
+        if (item) {
+            const nextQty = item.quantity + delta;
+            if (nextQty <= 0) {
+                return removeFromCart(id);
+            }
+            item.quantity = Math.min(item.stock_quantity || 99, nextQty);
+        }
+        saveCart(cart);
+    }
+
+    function clearCart() {
+        localStorage.removeItem(CART_KEY);
+        updateCartUI();
+    }
+
+    function getCartTotal() {
+        return getCart().reduce((sum, item) => sum + (item.price * item.quantity), 0);
+    }
+
+    function getCartCount() {
+        return getCart().reduce((sum, item) => sum + item.quantity, 0);
+    }
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    function updateCartUI() {
+        const cart = getCart();
+        const countEl = document.getElementById('cart-count');
+        const itemsContainer = document.getElementById('cart-items-container');
+        const emptyEl = document.getElementById('cart-empty');
+        const footerEl = document.getElementById('cart-footer');
+        const totalEl = document.getElementById('cart-total');
+        const count = getCartCount();
+
+        if (countEl) {
+            if (count > 0) {
+                countEl.textContent = count;
+                countEl.classList.remove('hidden');
+            } else {
+                countEl.classList.add('hidden');
+            }
+        }
+
+        if (cart.length === 0) {
+            itemsContainer.classList.add('hidden');
+            emptyEl.classList.remove('hidden');
+            footerEl.classList.add('hidden');
+        } else {
+            itemsContainer.classList.remove('hidden');
+            emptyEl.classList.add('hidden');
+            footerEl.classList.remove('hidden');
+
+            itemsContainer.innerHTML = cart.map(item => `
+                <div class="flex gap-3 p-3 rounded-xl bg-sand-100 border border-sand-300/60">
+                    <img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}" class="w-16 h-16 rounded-lg object-cover shrink-0">
+                    <div class="flex-1 min-w-0">
+                        <p class="text-[11px] font-semibold text-terra-500 uppercase">${escapeHtml(item.category)}</p>
+                        <p class="font-semibold text-xs text-forest-900 truncate">${escapeHtml(item.name)}</p>
+                        <div class="flex items-center justify-between mt-0.5">
+                            <p class="font-display font-bold text-sm text-forest-900">GHS ${(item.price * item.quantity).toFixed(2)}</p>
+                            <span class="text-[10px] text-stone-500">GHS ${item.price.toFixed(2)} ea</span>
+                        </div>
+                        <div class="flex items-center gap-2 mt-1.5">
+                            <button onclick="updateQuantity(${item.product_id}, -1)" class="qty-btn w-6 h-6 rounded-md bg-sand-200 hover:bg-sand-300 flex items-center justify-center text-xs font-bold">−</button>
+                            <span class="text-xs font-bold text-forest-900 w-5 text-center">${item.quantity}</span>
+                            <button onclick="updateQuantity(${item.product_id}, 1)" class="qty-btn w-6 h-6 rounded-md bg-sand-200 hover:bg-sand-300 flex items-center justify-center text-xs font-bold">+</button>
+                            <button onclick="removeFromCart(${item.product_id})" class="ml-auto p-1 text-stone-400 hover:text-red-500 transition-colors" title="Remove">
+                                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        totalEl.textContent = `GHS ${getCartTotal().toFixed(2)}`;
+    }
+
+    function toggleCart() {
+        const sidebar = document.getElementById('cart-sidebar');
+        const overlay = document.getElementById('cart-overlay');
+        const isOpen = sidebar.classList.contains('open');
+
+        if (isOpen) {
+            sidebar.classList.remove('open');
+            overlay.classList.add('opacity-0');
+            setTimeout(() => overlay.classList.add('hidden'), 300);
+        } else {
+            updateCartUI();
+            overlay.classList.remove('hidden');
+            requestAnimationFrame(() => {
+                overlay.classList.remove('opacity-0');
+                sidebar.classList.add('open');
+            });
+        }
+    }
+
+    function showCheckoutError(message, showRetry = false) {
+        const box = document.getElementById('checkout-error');
+        const textEl = document.getElementById('checkout-error-text');
+        const retryBtn = document.getElementById('retry-verify-btn');
+        textEl.textContent = message;
+        box.classList.remove('hidden');
+        if (showRetry && lastPendingVerify) {
+            retryBtn.classList.remove('hidden');
+        } else {
+            retryBtn.classList.add('hidden');
+        }
+        lucide.createIcons();
+    }
+
+    function hideCheckoutError() {
+        document.getElementById('checkout-error').classList.add('hidden');
+        document.getElementById('retry-verify-btn').classList.add('hidden');
+    }
+
+    function getSelectedDelivery() {
+        const checked = document.querySelector('input[name="delivery_method"]:checked');
+        if (!checked) return { key: 'standard', fee: 30 };
+        return {
+            key: checked.value,
+            fee: parseFloat(checked.dataset.fee || '0')
+        };
+    }
+
+    function onDeliveryMethodChange() {
+        const { key, fee } = getSelectedDelivery();
+        const addressInput = document.getElementById('checkout-address');
+        const addressStar = document.getElementById('address-required-star');
+
+        if (key === 'pickup') {
+            addressInput.required = false;
+            addressStar.classList.add('hidden');
+            addressInput.placeholder = 'Optional note for store pickup...';
+        } else {
+            addressInput.required = true;
+            addressStar.classList.remove('hidden');
+            addressInput.placeholder = 'Street, landmark, city / region...';
+        }
+
+        const subtotal = getCartTotal();
+        const total = subtotal + fee;
+        document.getElementById('checkout-subtotal').textContent = `GHS ${subtotal.toFixed(2)}`;
+        document.getElementById('checkout-delivery-fee').textContent = fee === 0 ? 'FREE' : `GHS ${fee.toFixed(2)}`;
+        document.getElementById('checkout-total').textContent = `GHS ${total.toFixed(2)}`;
+    }
+
+    function showCheckout() {
+        const sidebar = document.getElementById('cart-sidebar');
+        if (sidebar.classList.contains('open')) {
+            toggleCart();
+        }
+        const cart = getCart();
+        if (cart.length === 0) return;
+
+        hideCheckoutError();
+        const summaryEl = document.getElementById('checkout-summary');
+        summaryEl.innerHTML = cart.map(item => `
+            <div class="flex justify-between">
+                <span class="truncate mr-2">${escapeHtml(item.name)} × ${item.quantity}</span>
+                <span class="font-semibold shrink-0">GHS ${(item.price * item.quantity).toFixed(2)}</span>
+            </div>
+        `).join('');
+
+        onDeliveryMethodChange();
+
+        document.getElementById('checkout-step-1').classList.add('active');
+        document.getElementById('checkout-step-2').classList.remove('active');
+        document.getElementById('checkout-modal').classList.add('modal-open');
+        lucide.createIcons();
+    }
+
+    function closeCheckoutModal() {
+        document.getElementById('checkout-modal').classList.remove('modal-open');
+    }
+
+    function resetPayButton() {
+        const payBtn = document.getElementById('pay-btn');
+        payBtn.disabled = false;
+        payBtn.innerHTML = '<i data-lucide="lock" class="w-4 h-4"></i> Pay with Paystack';
+        lucide.createIcons();
+    }
+
+    async function verifyOrderPayment(reference, orderId) {
+        const payBtn = document.getElementById('pay-btn');
+        const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+        payBtn.disabled = true;
+        payBtn.innerHTML = '<span class="loading loading-spinner loading-xs"></span> Verifying payment...';
+
+        try {
+            const verifyRes = await fetch("{% url 'services:api_verify_payment' %}", {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken
+                },
+                body: JSON.stringify({
+                    reference: reference,
+                    order_id: orderId
+                })
+            });
+            const verifyData = await verifyRes.json();
+
+            if (verifyData.success) {
+                lastPendingVerify = null;
+                clearCart();
+                renderSuccessReceipt(verifyData.order || { order_ref: verifyData.order_ref });
+                document.getElementById('checkout-step-1').classList.remove('active');
+                document.getElementById('checkout-step-2').classList.add('active');
+                lucide.createIcons();
+            } else {
+                showCheckoutError(
+                    (verifyData.error || 'Payment verification failed.') + ` (Ref: ${reference})`,
+                    true
+                );
+            }
+        } catch (err) {
+            showCheckoutError(
+                `Network error verifying payment. Click "Retry Payment Verification" or contact support with ref: ${reference}`,
+                true
+            );
+        } finally {
+            resetPayButton();
+        }
+    }
+
+    function retryLastVerification() {
+        if (!lastPendingVerify) return;
+        hideCheckoutError();
+        verifyOrderPayment(lastPendingVerify.reference, lastPendingVerify.order_id);
+    }
+
+    function renderSuccessReceipt(order) {
+        lastCompletedOrderRef = order.order_ref || '';
+        document.getElementById('success-order-ref').textContent = order.order_ref || 'TS-XXXXXX';
+        const channelEl = document.getElementById('success-payment-channel');
+        channelEl.textContent = order.payment_channel ? `PAID · ${order.payment_channel.replace('_', ' ')}` : 'PAID';
+
+        const itemsEl = document.getElementById('receipt-items');
+        if (order.items && order.items.length) {
+            itemsEl.innerHTML = order.items.map(it => `
+                <div class="flex justify-between">
+                    <span class="truncate mr-2">${escapeHtml(it.product_name)} × ${it.quantity}</span>
+                    <span class="font-semibold shrink-0">GHS ${Number(it.line_total).toFixed(2)}</span>
+                </div>
+            `).join('');
+        } else {
+            itemsEl.innerHTML = '';
+        }
+
+        document.getElementById('receipt-subtotal').textContent = `GHS ${Number(order.subtotal_amount || 0).toFixed(2)}`;
+        document.getElementById('receipt-delivery-label').textContent = order.delivery_method_display || 'Delivery';
+        document.getElementById('receipt-delivery-fee').textContent = Number(order.delivery_fee || 0) === 0
+            ? 'FREE'
+            : `GHS ${Number(order.delivery_fee).toFixed(2)}`;
+        document.getElementById('receipt-total').textContent = `GHS ${Number(order.total_amount || 0).toFixed(2)}`;
+    }
+
+    async function processCheckout() {
+        hideCheckoutError();
+        const name = document.getElementById('checkout-name').value.trim();
+        const phone = document.getElementById('checkout-phone').value.trim();
+        const email = document.getElementById('checkout-email').value.trim();
+        const address = document.getElementById('checkout-address').value.trim();
+        const notes = document.getElementById('checkout-notes').value.trim();
+        const { key: deliveryMethod } = getSelectedDelivery();
+
+        if (!name || !phone || !email || (deliveryMethod !== 'pickup' && !address)) {
+            showCheckoutError('Please fill in all required fields.');
+            return;
+        }
+
+        if (!PAYSTACK_KEY) {
+            showCheckoutError('Paystack public key is not configured. Please contact support.');
+            return;
+        }
+
+        if (typeof PaystackPop === 'undefined') {
+            showCheckoutError('Paystack payment library failed to load. Please refresh and try again.');
+            return;
+        }
+
+        const cart = getCart();
+        if (cart.length === 0) {
+            showCheckoutError('Your cart is empty.');
+            return;
+        }
+
+        const payBtn = document.getElementById('pay-btn');
+        payBtn.disabled = true;
+        payBtn.innerHTML = '<span class="loading loading-spinner loading-xs"></span> Creating order...';
+
+        const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+        try {
+            const orderRes = await fetch("{% url 'services:api_shop_order' %}", {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken
+                },
+                body: JSON.stringify({
+                    customer_name: name,
+                    customer_phone: phone,
+                    customer_email: email,
+                    delivery_method: deliveryMethod,
+                    delivery_address: address,
+                    notes: notes,
+                    items: cart.map(i => ({ product_id: i.product_id, quantity: i.quantity }))
+                })
+            });
+            const orderData = await orderRes.json();
+
+            if (!orderData.success) {
+                showCheckoutError(orderData.error || 'Failed to create order.');
+                resetPayButton();
+                return;
+            }
+
+            payBtn.innerHTML = '<span class="loading loading-spinner loading-xs"></span> Opening Paystack...';
+
+            const handler = PaystackPop.setup({
+                key: PAYSTACK_KEY,
+                email: orderData.customer_email,
+                amount: orderData.amount_pesewas,
+                currency: 'GHS',
+                ref: orderData.paystack_reference,
+                metadata: {
+                    order_ref: orderData.order_ref,
+                    order_id: orderData.order_id,
+                    customer_name: name,
+                    customer_phone: phone,
+                    delivery_method: deliveryMethod
+                },
+                callback: function (response) {
+                    lastPendingVerify = {
+                        reference: response.reference,
+                        order_id: orderData.order_id
+                    };
+                    verifyOrderPayment(response.reference, orderData.order_id);
+                },
+                onClose: function () {
+                    resetPayButton();
+                    showCheckoutError(`Payment window closed. Your order (${orderData.order_ref}) is saved — click Pay with Paystack to try again.`);
+                }
+            });
+            handler.openIframe();
+
+        } catch (err) {
+            showCheckoutError('Network error while creating order. Please try again.');
+            resetPayButton();
+        }
+    }
+
+    function openOrderTrackModal(prefillRef = '') {
+        document.getElementById('track-order-result').classList.add('hidden');
+        if (prefillRef) {
+            document.getElementById('track-order-input').value = prefillRef;
+        }
+        document.getElementById('order-track-modal').classList.add('modal-open');
+        if (prefillRef) {
+            lookupShopOrder(prefillRef);
+        }
+    }
+
+    function closeOrderTrackModal() {
+        document.getElementById('order-track-modal').classList.remove('modal-open');
+    }
+
+    function openTrackFromReceipt() {
+        closeCheckoutModal();
+        openOrderTrackModal(lastCompletedOrderRef);
+    }
+
+    function submitOrderTrack(e) {
+        e.preventDefault();
+        const ref = document.getElementById('track-order-input').value.trim();
+        if (ref) lookupShopOrder(ref);
+    }
+
+    async function lookupShopOrder(ref) {
+        const resultEl = document.getElementById('track-order-result');
+        const btn = document.getElementById('track-order-btn');
+        btn.disabled = true;
+        resultEl.classList.remove('hidden');
+        resultEl.innerHTML = '<p class="text-xs text-stone-500">Checking order status...</p>';
+
+        try {
+            const res = await fetch(`{% url 'services:api_track_shop_order' %}?ref=${encodeURIComponent(ref)}`);
+            const data = await res.json();
+
+            if (!data.found) {
+                resultEl.innerHTML = `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">${escapeHtml(data.message || data.error || 'Order not found.')}</div>`;
+                return;
+            }
+
+            const o = data.order;
+            const itemsHtml = (o.items || []).map(i => `
+                <div class="flex justify-between text-xs text-stone-600">
+                    <span>${escapeHtml(i.product_name)} × ${i.quantity}</span>
+                    <span class="font-semibold">GHS ${Number(i.line_total).toFixed(2)}</span>
+                </div>
+            `).join('');
+
+            resultEl.innerHTML = `
+                <div class="p-4 rounded-xl bg-sand-100 border border-sand-300 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="font-display font-bold text-forest-900">${escapeHtml(o.order_ref)}</span>
+                        <span class="px-2.5 py-0.5 rounded-full bg-terra-500/15 text-terra-600 text-xs font-bold">${escapeHtml(o.status_display)}</span>
+                    </div>
+                    <progress class="progress progress-primary w-full" value="${data.progress_percentage}" max="100"></progress>
+                    <p class="text-xs text-stone-600">${escapeHtml(o.status_notes)}</p>
+                    <div class="border-t border-sand-300 pt-2 space-y-1">${itemsHtml}</div>
+                    <div class="border-t border-sand-300 pt-2 flex justify-between text-xs font-bold text-forest-900">
+                        <span>Total (${escapeHtml(o.delivery_method_display)})</span>
+                        <span class="text-terra-500">GHS ${Number(o.total_amount).toFixed(2)}</span>
+                    </div>
+                </div>
+            `;
+        } catch {
+            resultEl.innerHTML = '<div class="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">Failed to look up order. Please try again.</div>';
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', updateCartUI);
+</script>

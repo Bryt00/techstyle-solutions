@@ -1,9 +1,17 @@
 from django.shortcuts import render, get_object_or_404
-from django.http import JsonResponse
+from django.http import JsonResponse, HttpResponse
 from django.views.decorators.http import require_POST
 from django.views.decorators.csrf import csrf_exempt
+from django.core.validators import validate_email
+from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+import hashlib
+import hmac
 import json
 import os
+import uuid
 import requests as http_requests
 from decimal import Decimal
 
@@ -252,27 +260,176 @@ def contact_submit_api(request):
 
 # ── Shop Views ──────────────────────────────────────────────────────────────
 
+DELIVERY_FEE_MAP = {
+    'pickup': Decimal('0.00'),
+    'standard': Decimal('30.00'),
+    'express': Decimal('60.00'),
+}
+
+SHOP_DELIVERY_OPTIONS = [
+    {'key': 'pickup', 'label': 'Store Pickup', 'fee': 0.00, 'eta': 'Ready in 2 hours'},
+    {'key': 'standard', 'label': 'Standard Delivery', 'fee': 30.00, 'eta': '1–3 business days'},
+    {'key': 'express', 'label': 'Express Same-Day Delivery', 'fee': 60.00, 'eta': 'Same day (Accra)'},
+]
+
+
+def _serialize_order_summary(order):
+    """Return a JSON-serializable summary of a ShopOrder and its items."""
+    return {
+        'order_id': order.id,
+        'order_ref': order.order_ref,
+        'customer_name': order.customer_name,
+        'customer_phone': order.customer_phone,
+        'customer_email': order.customer_email,
+        'delivery_method': order.delivery_method,
+        'delivery_method_display': order.get_delivery_method_display(),
+        'delivery_address': order.delivery_address,
+        'subtotal_amount': float(order.subtotal_amount),
+        'delivery_fee': float(order.delivery_fee),
+        'total_amount': float(order.total_amount),
+        'paystack_reference': order.paystack_reference,
+        'payment_channel': order.payment_channel,
+        'payment_verified': order.payment_verified,
+        'status_code': order.status,
+        'status_display': order.get_status_display(),
+        'status_notes': order.status_notes or 'Order logged.',
+        'paid_at': order.paid_at.strftime('%Y-%m-%d %H:%M') if order.paid_at else None,
+        'created_at': order.created_at.strftime('%Y-%m-%d %H:%M'),
+        'updated_at': order.updated_at.strftime('%Y-%m-%d %H:%M'),
+        'items': [
+            {
+                'product_name': item.product_name,
+                'quantity': item.quantity,
+                'unit_price': float(item.unit_price),
+                'line_total': float(item.line_total),
+            }
+            for item in order.items.all()
+        ],
+    }
+
+
+def _complete_paid_order(order, reference, paystack_data):
+    """
+    Validate Paystack transaction payload against the locked ShopOrder and mark it paid.
+    Must be called inside transaction.atomic() with select_for_update() on `order`.
+    """
+    if order.payment_verified:
+        if order.paystack_reference == reference:
+            return True, None
+        return False, 'This order has already been paid with a different reference.'
+
+    # Prevent replay of a Paystack reference across orders
+    duplicate_ref = ShopOrder.objects.filter(
+        paystack_reference=reference,
+        payment_verified=True,
+    ).exclude(id=order.id).exists()
+    if duplicate_ref:
+        return False, 'This payment reference has already been applied to another order.'
+
+    currency = (paystack_data.get('currency') or '').upper()
+    if currency != 'GHS':
+        return False, f'Unexpected payment currency: {currency}.'
+
+    expected_pesewas = int(round(order.total_amount * 100))
+    try:
+        paid_pesewas = int(paystack_data.get('amount', 0))
+    except (TypeError, ValueError):
+        return False, 'Invalid payment amount returned by Paystack.'
+
+    if paid_pesewas < expected_pesewas:
+        return False, (
+            f'Paid amount (GHS {paid_pesewas / 100:.2f}) does not match '
+            f'order total (GHS {order.total_amount:.2f}).'
+        )
+
+    order.paystack_reference = reference
+    order.payment_channel = (paystack_data.get('channel') or '')[:50]
+    order.payment_verified = True
+    order.status = 'paid'
+    order.paid_at = timezone.now()
+    order.status_notes = 'Payment confirmed via Paystack. Your order is being processed.'
+    order.save()
+
+    # Decrement product stock atomically
+    for item in order.items.select_related('product'):
+        product = item.product
+        if product:
+            new_qty = max(0, product.stock_quantity - item.quantity)
+            product.stock_quantity = new_qty
+            if new_qty == 0:
+                product.in_stock = False
+            product.save(update_fields=['stock_quantity', 'in_stock'])
+
+    return True, None
+
+
 def shop_view(request):
-    """Shop page with product grid, category filters, and cart."""
-    category_slug = request.GET.get('category', '')
+    """Shop page with product grid, category filters, search, sorting, and cart."""
+    category_slug = request.GET.get('category', '').strip()
+    search_query = request.GET.get('q', '').strip()
+    sort_by = request.GET.get('sort', 'featured').strip()
+
     categories = ShopCategory.objects.all()
-    products = ShopProduct.objects.filter(in_stock=True).select_related('category')
+    products = ShopProduct.objects.select_related('category').prefetch_related('gallery_images').all()
 
     if category_slug:
         products = products.filter(category__slug=category_slug)
+
+    if search_query:
+        products = products.filter(
+            Q(name__icontains=search_query)
+            | Q(brand__icontains=search_query)
+            | Q(description__icontains=search_query)
+            | Q(specs_list__icontains=search_query)
+            | Q(category__name__icontains=search_query)
+        )
+
+    sort_map = {
+        'featured': ['-in_stock', '-is_featured', '-created_at'],
+        'price_asc': ['-in_stock', 'price', '-created_at'],
+        'price_desc': ['-in_stock', '-price', '-created_at'],
+        'newest': ['-in_stock', '-created_at'],
+    }
+    products = products.order_by(*sort_map.get(sort_by, sort_map['featured']))
 
     context = {
         'categories': categories,
         'products': products,
         'active_category': category_slug,
+        'search_query': search_query,
+        'active_sort': sort_by,
         'paystack_public_key': os.environ.get('PAYSTACK_PUBLIC_KEY', ''),
+        'delivery_options': SHOP_DELIVERY_OPTIONS,
     }
     return render(request, 'services/shop.html', context)
 
 
+def shop_product_detail_view(request, slug):
+    """Full product detail page with image gallery, specs table, and direct checkout."""
+    product = get_object_or_404(
+        ShopProduct.objects.select_related('category').prefetch_related('gallery_images'),
+        slug=slug,
+    )
+    related_products = (
+        ShopProduct.objects.filter(category=product.category, in_stock=True)
+        .exclude(id=product.id)
+        .select_related('category')
+        .prefetch_related('gallery_images')[:4]
+    )
+    context = {
+        'product': product,
+        'gallery_images': product.get_all_images(),
+        'spec_rows': product.get_spec_rows(),
+        'related_products': related_products,
+        'paystack_public_key': os.environ.get('PAYSTACK_PUBLIC_KEY', ''),
+        'delivery_options': SHOP_DELIVERY_OPTIONS,
+    }
+    return render(request, 'services/shop_product_detail.html', context)
+
+
 @require_POST
 def create_shop_order_api(request):
-    """Create an order from cart items. Returns order_ref + total for Paystack payment."""
+    """Create an order from cart items. Returns order_ref, paystack_reference + totals."""
     try:
         data = json.loads(request.body)
     except json.JSONDecodeError:
@@ -281,64 +438,127 @@ def create_shop_order_api(request):
     customer_name = data.get('customer_name', '').strip()
     customer_phone = data.get('customer_phone', '').strip()
     customer_email = data.get('customer_email', '').strip()
+    delivery_method = data.get('delivery_method', 'standard').strip()
     delivery_address = data.get('delivery_address', '').strip()
     notes = data.get('notes', '').strip()
     cart_items = data.get('items', [])
 
-    if not customer_name or not customer_phone or not customer_email or not delivery_address:
+    if delivery_method not in DELIVERY_FEE_MAP:
+        return JsonResponse({'success': False, 'error': 'Invalid delivery method selected.'}, status=400)
+
+    if not customer_name or not customer_phone or not customer_email:
         return JsonResponse({
             'success': False,
-            'error': 'Please provide your Name, Phone, Email, and Delivery Address.'
+            'error': 'Please provide your Full Name, Phone Number, and Email Address.'
         }, status=400)
 
-    if not cart_items:
+    try:
+        validate_email(customer_email)
+    except ValidationError:
+        return JsonResponse({'success': False, 'error': 'Please enter a valid email address.'}, status=400)
+
+    if delivery_method != 'pickup' and not delivery_address:
         return JsonResponse({
             'success': False,
-            'error': 'Your cart is empty.'
+            'error': 'Please provide your delivery address.'
         }, status=400)
 
-    # Create the order
-    order = ShopOrder.objects.create(
-        customer_name=customer_name,
-        customer_phone=customer_phone,
-        customer_email=customer_email,
-        delivery_address=delivery_address,
-        notes=notes,
-        status='pending_payment',
-        status_notes='Order created. Awaiting payment confirmation.'
-    )
+    if delivery_method == 'pickup' and not delivery_address:
+        delivery_address = 'Store Pickup — TechStyle Solutions'
 
-    total = Decimal('0.00')
+    if not isinstance(cart_items, list) or not cart_items:
+        return JsonResponse({'success': False, 'error': 'Your cart is empty.'}, status=400)
+
+    # Aggregate & validate quantities per product_id
+    requested_quantities = {}
     for item in cart_items:
-        product_id = item.get('product_id')
-        quantity = int(item.get('quantity', 1))
-        product = ShopProduct.objects.filter(id=product_id, in_stock=True).first()
-        if product:
+        if not isinstance(item, dict):
+            return JsonResponse({'success': False, 'error': 'Invalid cart item format.'}, status=400)
+        try:
+            product_id = int(item.get('product_id'))
+            quantity = int(item.get('quantity', 1))
+        except (TypeError, ValueError):
+            return JsonResponse({'success': False, 'error': 'Invalid product or quantity.'}, status=400)
+
+        if quantity < 1 or quantity > 99:
+            return JsonResponse({'success': False, 'error': 'Item quantity must be between 1 and 99.'}, status=400)
+
+        requested_quantities[product_id] = requested_quantities.get(product_id, 0) + quantity
+
+    with transaction.atomic():
+        products = {
+            p.id: p
+            for p in ShopProduct.objects.select_for_update().filter(id__in=requested_quantities.keys())
+        }
+
+        if len(products) != len(requested_quantities):
+            return JsonResponse({
+                'success': False,
+                'error': 'One or more products in your cart are no longer available.'
+            }, status=400)
+
+        line_items = []
+        subtotal = Decimal('0.00')
+        for product_id, quantity in requested_quantities.items():
+            product = products[product_id]
+            if not product.is_available:
+                return JsonResponse({
+                    'success': False,
+                    'error': f'"{product.name}" is currently out of stock.'
+                }, status=400)
+            if quantity > product.stock_quantity:
+                return JsonResponse({
+                    'success': False,
+                    'error': f'Only {product.stock_quantity} unit(s) of "{product.name}" left in stock.'
+                }, status=400)
+
+            line_items.append((product, quantity))
+            subtotal += product.price * quantity
+
+        delivery_fee = DELIVERY_FEE_MAP[delivery_method]
+        total = subtotal + delivery_fee
+
+        order = ShopOrder.objects.create(
+            customer_name=customer_name,
+            customer_phone=customer_phone,
+            customer_email=customer_email,
+            delivery_method=delivery_method,
+            delivery_address=delivery_address,
+            notes=notes,
+            status='pending_payment',
+            status_notes='Order created. Awaiting payment confirmation.',
+            subtotal_amount=subtotal,
+            delivery_fee=delivery_fee,
+            total_amount=total,
+        )
+        order.paystack_reference = f"{order.order_ref}-{uuid.uuid4().hex[:6].upper()}"
+        order.save(update_fields=['paystack_reference'])
+
+        for product, quantity in line_items:
             OrderItem.objects.create(
                 order=order,
                 product=product,
                 product_name=product.name,
                 quantity=quantity,
-                unit_price=product.price
+                unit_price=product.price,
             )
-            total += product.price * quantity
-
-    order.total_amount = total
-    order.save()
 
     return JsonResponse({
         'success': True,
-        'order_ref': order.order_ref,
-        'total_amount': float(total),
-        'customer_email': customer_email,
         'order_id': order.id,
+        'order_ref': order.order_ref,
+        'paystack_reference': order.paystack_reference,
+        'subtotal_amount': float(subtotal),
+        'delivery_fee': float(delivery_fee),
+        'total_amount': float(total),
+        'amount_pesewas': int(round(total * 100)),
+        'customer_email': customer_email,
     })
 
 
-@csrf_exempt
 @require_POST
 def verify_paystack_payment_api(request):
-    """Verify Paystack payment and update order status."""
+    """Verify Paystack payment against order total and update order status."""
     try:
         data = json.loads(request.body)
     except json.JSONDecodeError:
@@ -350,11 +570,11 @@ def verify_paystack_payment_api(request):
     if not reference or not order_id:
         return JsonResponse({'success': False, 'error': 'Missing reference or order.'}, status=400)
 
-    # Verify with Paystack API
-    paystack_secret = os.environ.get('PAYSTACK_SECRET_KEY', '')
-    headers = {
-        'Authorization': f'Bearer {paystack_secret}',
-    }
+    paystack_secret = os.environ.get('PAYSTACK_SECRET_KEY', '').strip()
+    if not paystack_secret:
+        return JsonResponse({'success': False, 'error': 'Paystack is not configured on the server.'}, status=500)
+
+    headers = {'Authorization': f'Bearer {paystack_secret}'}
 
     try:
         response = http_requests.get(
@@ -364,20 +584,97 @@ def verify_paystack_payment_api(request):
         )
         result = response.json()
     except Exception:
-        return JsonResponse({'success': False, 'error': 'Could not verify payment.'}, status=500)
+        return JsonResponse({'success': False, 'error': 'Could not reach Paystack to verify payment.'}, status=502)
 
-    if result.get('status') and result['data'].get('status') == 'success':
-        order = ShopOrder.objects.filter(id=order_id).first()
-        if order:
-            order.paystack_reference = reference
-            order.payment_verified = True
-            order.status = 'paid'
-            order.status_notes = 'Payment confirmed via Paystack. Your order is being processed.'
-            order.save()
-            return JsonResponse({
-                'success': True,
-                'order_ref': order.order_ref,
-                'message': f'Payment verified! Your order reference is {order.order_ref}.'
-            })
+    paystack_data = result.get('data') or {}
+    if not (result.get('status') and paystack_data.get('status') == 'success'):
+        return JsonResponse({
+            'success': False,
+            'error': result.get('message') or 'Payment verification failed.'
+        }, status=400)
 
-    return JsonResponse({'success': False, 'error': 'Payment verification failed.'}, status=400)
+    with transaction.atomic():
+        order = ShopOrder.objects.select_for_update().filter(id=order_id).first()
+        if not order:
+            return JsonResponse({'success': False, 'error': 'Order not found.'}, status=404)
+
+        ok, err_msg = _complete_paid_order(order, reference, paystack_data)
+        if not ok:
+            return JsonResponse({'success': False, 'error': err_msg}, status=400)
+
+    order_summary = _serialize_order_summary(order)
+    return JsonResponse({
+        'success': True,
+        'order_ref': order.order_ref,
+        'order': order_summary,
+        'message': f'Payment verified! Your order reference is {order.order_ref}.'
+    })
+
+
+@csrf_exempt
+@require_POST
+def paystack_webhook_api(request):
+    """Handle Paystack webhook events (charge.success) with HMAC-SHA512 verification."""
+    paystack_secret = os.environ.get('PAYSTACK_SECRET_KEY', '').strip()
+    signature = request.headers.get('X-Paystack-Signature', '')
+
+    if not paystack_secret or not signature:
+        return HttpResponse(status=401)
+
+    expected_sig = hmac.new(
+        paystack_secret.encode('utf-8'),
+        request.body,
+        hashlib.sha512,
+    ).hexdigest()
+
+    if not hmac.compare_digest(expected_sig, signature):
+        return HttpResponse(status=401)
+
+    try:
+        payload = json.loads(request.body)
+    except json.JSONDecodeError:
+        return HttpResponse(status=400)
+
+    if payload.get('event') == 'charge.success':
+        paystack_data = payload.get('data') or {}
+        reference = (paystack_data.get('reference') or '').strip()
+        metadata = paystack_data.get('metadata') or {}
+        order_ref = (metadata.get('order_ref') or '').strip()
+
+        if reference:
+            with transaction.atomic():
+                order = ShopOrder.objects.select_for_update().filter(paystack_reference=reference).first()
+                if not order and order_ref:
+                    order = ShopOrder.objects.select_for_update().filter(order_ref=order_ref).first()
+                if order:
+                    _complete_paid_order(order, reference, paystack_data)
+
+    return HttpResponse(status=200)
+
+
+def track_shop_order_api(request):
+    """Look up a ShopOrder by order_ref for customer order tracking."""
+    ref = request.GET.get('ref', '').strip()
+    if not ref:
+        return JsonResponse({'error': 'Order reference is required.'}, status=400)
+
+    order = ShopOrder.objects.prefetch_related('items').filter(order_ref__iexact=ref).first()
+    if not order:
+        return JsonResponse({
+            'found': False,
+            'message': f'No order found matching reference "{ref}".'
+        })
+
+    status_steps = ['pending_payment', 'paid', 'confirmed', 'processing', 'dispatched', 'delivered']
+    if order.status == 'cancelled':
+        progress_percentage = 0
+    elif order.status in status_steps:
+        progress_percentage = int(((status_steps.index(order.status) + 1) / len(status_steps)) * 100)
+    else:
+        progress_percentage = 0
+
+    return JsonResponse({
+        'found': True,
+        'progress_percentage': progress_percentage,
+        'order': _serialize_order_summary(order),
+    })

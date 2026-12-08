@@ -5,7 +5,7 @@ from .models import (
     NetworkPackage, ServiceBooking, ContactMessage, Testimonial, FAQ,
     PortfolioProject, ProjectImage, ProjectTechnology,
     SiteMetric, CorePillar,
-    ShopCategory, ShopProduct, ShopOrder, OrderItem
+    ShopCategory, ShopProduct, ShopProductImage, ShopOrder, OrderItem
 )
 
 admin.site.site_header = "TechStyle Solutions Control Desk"
@@ -237,7 +237,7 @@ class CorePillarAdmin(admin.ModelAdmin):
 class ShopProductInline(admin.TabularInline):
     model = ShopProduct
     extra = 1
-    fields = ('name', 'price', 'old_price', 'in_stock', 'is_featured', 'badge_text')
+    fields = ('name', 'price', 'old_price', 'stock_quantity', 'in_stock', 'is_featured', 'badge_text')
 
 
 @admin.register(ShopCategory)
@@ -248,21 +248,28 @@ class ShopCategoryAdmin(admin.ModelAdmin):
     inlines = [ShopProductInline]
 
 
+class ShopProductImageInline(admin.TabularInline):
+    model = ShopProductImage
+    extra = 2
+    fields = ('image', 'caption', 'order')
+
+
 @admin.register(ShopProduct)
 class ShopProductAdmin(admin.ModelAdmin):
-    list_display = ('product_preview', 'name', 'category', 'price', 'old_price', 'badge_text', 'in_stock', 'is_featured')
+    list_display = ('product_preview', 'name', 'brand', 'category', 'price', 'old_price', 'stock_quantity', 'badge_text', 'in_stock', 'is_featured')
     list_filter = ('category', 'in_stock', 'is_featured')
-    search_fields = ('name', 'description', 'specs_list')
+    search_fields = ('name', 'brand', 'description', 'specs_list')
     prepopulated_fields = {'slug': ('name',)}
-    list_editable = ('price', 'old_price', 'badge_text', 'in_stock', 'is_featured')
+    list_editable = ('price', 'old_price', 'stock_quantity', 'badge_text', 'in_stock', 'is_featured')
+    inlines = [ShopProductImageInline]
     fieldsets = (
         ('Product Info', {
-            'fields': ('name', 'slug', 'category', 'description', 'specs_list')
+            'fields': ('name', 'slug', 'brand', 'category', 'warranty', 'description', 'specs_list')
         }),
         ('Pricing & Stock', {
-            'fields': ('price', 'old_price', 'badge_text', 'in_stock', 'is_featured')
+            'fields': ('price', 'old_price', 'stock_quantity', 'badge_text', 'in_stock', 'is_featured')
         }),
-        ('Media', {
+        ('Primary Media', {
             'fields': ('image',)
         }),
     )
@@ -305,22 +312,22 @@ def mark_order_delivered(modeladmin, request, queryset):
 
 @admin.register(ShopOrder)
 class ShopOrderAdmin(admin.ModelAdmin):
-    list_display = ('order_ref', 'customer_name', 'customer_phone', 'total_amount', 'status', 'payment_verified', 'created_at')
-    list_filter = ('status', 'payment_verified', 'created_at')
+    list_display = ('order_ref', 'customer_name', 'customer_phone', 'delivery_method', 'total_amount', 'status', 'payment_verified', 'created_at')
+    list_filter = ('status', 'payment_verified', 'delivery_method', 'created_at')
     search_fields = ('order_ref', 'customer_name', 'customer_phone', 'customer_email', 'paystack_reference')
     list_editable = ('status',)
-    readonly_fields = ('order_ref', 'total_amount', 'paystack_reference', 'payment_verified', 'created_at', 'updated_at')
+    readonly_fields = ('order_ref', 'subtotal_amount', 'delivery_fee', 'total_amount', 'paystack_reference', 'payment_channel', 'payment_verified', 'paid_at', 'created_at', 'updated_at')
     actions = [mark_order_confirmed, mark_order_dispatched, mark_order_delivered]
     inlines = [OrderItemInline]
     fieldsets = (
         ('Order Identity', {
             'fields': ('order_ref', 'status', 'status_notes')
         }),
-        ('Customer Info', {
-            'fields': ('customer_name', 'customer_phone', 'customer_email', 'delivery_address', 'notes')
+        ('Customer & Delivery', {
+            'fields': ('customer_name', 'customer_phone', 'customer_email', 'delivery_method', 'delivery_address', 'notes')
         }),
         ('Payment', {
-            'fields': ('total_amount', 'paystack_reference', 'payment_verified')
+            'fields': ('subtotal_amount', 'delivery_fee', 'total_amount', 'paystack_reference', 'payment_channel', 'payment_verified', 'paid_at')
         }),
         ('Timestamps', {
             'fields': ('created_at', 'updated_at'),
